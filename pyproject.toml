@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ra-bless"
+version = "0.1.0"
+description = "Enables JIT for RetroArch on Apple TV and iOS by blessing its executable pages over the network"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+keywords = ["retroarch", "jit", "ios", "tvos", "apple-tv", "emulation"]
+
+dependencies = [
+    "pymobiledevice3>=10.2.3",
+    "zeroconf>=0.130",
+]
+
+[project.urls]
+Homepage = "https://github.com/warmenhoven/ra-bless"
+
+[project.scripts]
+ra-blessd = "ra_blessd:main"
+
+[tool.setuptools]
+py-modules = ["ra_blessd", "blessd"]

@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+test/harness
+test/*.out
+test/*.dSYM/
+test/gate
+build/
+*.egg-info/
