@@ -86,6 +86,34 @@ static void *create_rw_mirror(void *rx, size_t size)
    return (void *)rw;
 }
 
+static volatile bool s_segv_caught;
+static void segv_handler(int sig, siginfo_t *info, void *ctx)
+{
+   s_segv_caught = true;
+   ((ucontext_t *)ctx)->uc_mcontext->__ss.__pc += 4;
+}
+
+/* A dynarec faults on purpose and repairs the access itself. */
+static bool signal_reaches_handler(void)
+{
+   struct sigaction prev, act = {};
+   size_t page = sysconf(_SC_PAGESIZE);
+   void *gone  = mmap(NULL, page, PROT_READ, MAP_ANON | MAP_PRIVATE, -1, 0);
+
+   if (gone == MAP_FAILED)
+      return false;
+   munmap(gone, page);
+
+   act.sa_sigaction = segv_handler;
+   act.sa_flags     = SA_SIGINFO;
+   sigemptyset(&act.sa_mask);
+   sigaction(SIGSEGV, &act, &prev);
+   s_segv_caught = false;
+   { volatile int *bad = (volatile int *)gone; (void)*bad; }
+   sigaction(SIGSEGV, &prev, NULL);
+   return s_segv_caught;
+}
+
 #define PAGE_16K 0x4000
 
 /* Every page must carry the debugger's fill byte, or the region only
@@ -161,6 +189,9 @@ int main(int argc, char **argv)
       int (*fn)(void) = (int (*)(void))rx;
       printf("[harness] jit stub returned %d (want 42)\n", fn());
    }
+
+   printf("[harness] deliberate SIGSEGV reached our handler: %s\n",
+          signal_reaches_handler() ? "yes" : "NO");
 
    detach_debugger();
    printf("[harness] past detach_debugger\n");

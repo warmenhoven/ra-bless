@@ -33,6 +33,13 @@ CMD_DETACH = 0
 CMD_PREPARE_REGION = 1
 CMD_NEW_BREAKPOINTS = 2          # app pushes JS to StikDebug; not ours
 
+# Left to the app's own fault handlers instead of stopping us. A dynarec
+# faults constantly by design -- flycast rewrites fastmem accesses from its
+# SIGSEGV handler -- and a debugger round trip per fault would make those
+# cores unusable. EXC_BREAKPOINT is deliberately absent: that is our brk.
+# debugserver only accepts this before attaching.
+IGNORED_EXCEPTIONS = "EXC_BAD_ACCESS|EXC_SOFTWARE"
+
 PAGE_SIZE = 0x4000
 FILL_BYTE = 0x69                 # the byte StikDebug writes
 # Measured over WiFi to an iPhone: 128 (StikDebug's choice) gives 3.7k
@@ -315,6 +322,9 @@ def run_session(host=None, port=None, pid=None, already_attached=False,
     log("[bless] no-ack mode: %s" % client.start_no_ack_mode())
 
     if pid is not None:
+        if client.send("QSetIgnoredExceptions:" + IGNORED_EXCEPTIONS) != "OK":
+            log("[bless] debugserver would not ignore %s; app faults will "
+                "stop us" % IGNORED_EXCEPTIONS)
         reply = client.send("vAttach;%x" % pid)
         if not reply.startswith("T"):
             raise GdbError("attach to pid %d refused: %r" % (pid, reply))

@@ -46,7 +46,9 @@ if [ -z "$PID" ]; then
     echo "FAIL: harness never started"; cat "$OUT"; exit 1
 fi
 
-"$DEBUGSERVER" "127.0.0.1:$PORT" "--attach=$PID" >/dev/null 2>&1 &
+# No --attach: blessd attaches itself, which is the only point at which
+# debugserver accepts QSetIgnoredExceptions, and is what it does for real.
+"$DEBUGSERVER" "127.0.0.1:$PORT" >/dev/null 2>&1 &
 DS=$!
 # Wait for the socket without connecting to it: debugserver serves a single
 # client, so a probe connection satisfies its accept and it exits.
@@ -55,7 +57,7 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 
-"$PYTHON" "$DIR/../blessd.py" --remote "127.0.0.1:$PORT" --already-attached \
+"$PYTHON" "$DIR/../blessd.py" --remote "127.0.0.1:$PORT" --pid "$PID" \
     >"$LOG" 2>&1 &
 BLESSD=$!
 sleep 1
