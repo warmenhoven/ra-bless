@@ -13,9 +13,9 @@ StikDebug instead, which does the same job without a computer; StikDebug
 cannot work on an Apple TV because it relies on a VPN app and tvOS does not
 allow those.
 
-It is new. It works, but on very few setups so far. `ra-blessd --doctor`
-will tell you which piece is broken, and there is a troubleshooting section
-at the end.
+It is new. It works, but tested on very few setups so far. `ra-blessd
+--doctor` will tell you which piece is broken, and there is a
+troubleshooting section at the end.
 
 ## Why it is needed
 
@@ -70,30 +70,6 @@ BLESS=~/.local/share/ra-bless/venv/bin              # macOS, Linux
 $BLESS = "$HOME\.ra-bless\venv\Scripts"             # Windows PowerShell
 ```
 
-## Pair with the device
-
-Once per device, ever. The device and your computer must be on the same
-network, not a guest network and not one with client isolation switched on.
-
-**Apple TV.** It has no way to show a "trust this computer" prompt, so it
-uses a pairing code instead. Open **Settings → Remotes and Devices → Remote
-App and Devices** on the TV and leave that screen up, then run:
-
-```
-$BLESS/pymobiledevice3 remote pair
-```
-
-A code appears on the TV to type on your computer.
-
-**iPhone and iPad.** Plug it into the computer with a cable, tap **Trust**
-and enter the passcode. Then turn on **Settings → Privacy & Security →
-Developer Mode**, which asks for a restart. That is all; there is no
-`remote pair` step. Afterwards you can unplug the cable and work over
-Wi-Fi, as long as "Connect via network" is on for that device.
-
-Either way a pairing file lands in your home folder and you never have to do
-it again.
-
 ## Start the tunnel
 
 Needed after every restart of your computer. It wants administrator rights
@@ -103,11 +79,55 @@ because it creates a network connection to the device.
 sudo $BLESS/pymobiledevice3 remote tunneld
 ```
 
+Use plain `sudo`, not `sudo -i` or `su`. Those replace the `HOME`
+environment variable with root's own. Both the tunnel and the helper find
+pairing records by looking under `$HOME/.pymobiledevice3`, so the two have to
+resolve it to the same place or they will not be talking about the same
+device. Plain `sudo` still resolves to your account; the other two resolve to
+`/var/root`, where the tunnel finds no pairing at all and reports no devices.
+Anything you later set up to start at login has the same trap.
+
 On Windows, open PowerShell as Administrator and run it without `sudo`.
 Leave the window open. It prints status continually, which is normal.
 
-Use plain `sudo`, not `sudo -i` or `su`. Those change your home folder and
-the tunnel will not find the pairing you just made.
+## Pair with the device
+
+Once per device, ever. The device and your computer must be on the same
+network, not a guest network and not one with client isolation switched on.
+
+Anything that connects to an unpaired device pairs with it on the spot, so
+what differs between devices is only where you have to do something.
+
+**iPhone and iPad.** Leave the tunnel running from the step above and plug
+the device in with a cable. It puts up a **Trust** prompt, and tapping that
+and entering the passcode is the whole pairing step — the tunnel was the
+thing that asked. Then turn on **Settings → Privacy & Security → Developer
+Mode**, which asks for a restart. That entry stays hidden until a computer
+has connected to the device, so it appears only once you have trusted; there
+is no point looking for it earlier.
+
+Afterwards you can work over Wi-Fi, but the device has to be told to allow
+it first. Xcode calls this "Connect via network"; to do it without Xcode,
+run this while the cable is still attached, then unplug:
+
+```
+$BLESS/pymobiledevice3 lockdown wifi-connections on
+```
+
+**Apple TV.** tvOS never puts up a Trust prompt. It wants a PIN typed on the
+computer instead, and since something has to be there to type it into, the
+tunnel cannot do this one for you. Open **Settings → Remotes and Devices →
+Remote App and Devices** on the TV, leave that screen up, and run this in a
+second window:
+
+```
+$BLESS/pymobiledevice3 remote pair
+```
+
+A code appears on the TV. Type it at the `Enter PIN:` prompt.
+
+Either way a pairing file lands in `~/.pymobiledevice3` and you never have
+to do it again.
 
 ## Start the helper
 
@@ -134,7 +154,7 @@ Launch RetroArch. It contacts the helper straight away, so the exchange
 happens before you even pick a game:
 
 ```
-[serve] 10.0.1.42: asked to bless pid 431 of 'org.warmenhoven.RetroArch'
+[serve] 10.0.1.42: asked to bless pid 431 of 'com.libetro.dist.RetroArch'
 [serve] 10.0.1.42: device 1D9DBC71-..., opening debugserver
 [serve] 10.0.1.42: attaching to pid 431
 [bless] 960 pages (15.0 MB) at 0x12c000000 in 0.4s
