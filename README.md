@@ -111,7 +111,7 @@ it first. Xcode calls this "Connect via network"; to do it without Xcode,
 run this while the cable is still attached, then unplug:
 
 ```
-$BLESS/pymobiledevice3 lockdown wifi-connections on
+$BLESS/pymobiledevice3 lockdown wifi-connections --state on
 ```
 
 **Apple TV.** tvOS never puts up a Trust prompt. It wants a PIN typed on the
