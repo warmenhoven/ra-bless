@@ -57,7 +57,7 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 
-"$PYTHON" "$DIR/../blessd.py" --remote "127.0.0.1:$PORT" --pid "$PID" \
+"$PYTHON" "$DIR/../blessd.py" --remote "127.0.0.1:$PORT" --pid "$PID" ${BLESSD_VERBOSE:+-v} \
     >"$LOG" 2>&1 &
 BLESSD=$!
 sleep 1

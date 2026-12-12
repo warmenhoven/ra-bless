@@ -29,8 +29,11 @@ import json
 import os
 import pathlib
 import plistlib
+import re
+import shutil
 import socket
 import socketserver
+import subprocess
 import sys
 import threading
 import time
@@ -240,9 +243,9 @@ async def resolve_device(peer_ip, bundle_id, pid, udids):
     allowed = [u for u in data if not udids or u in udids]
     if not allowed:
         raise BlessError("none of the paired devices match --udid")
-    if len(allowed) == 1:
-        return allowed[0]
 
+    # One allowed device is no proof either: a device that is not allowed asks the
+    # same way, and its pid may be another process here.
     matches = [u for u in allowed
                if any(e.get("interface") == peer_ip for e in data[u])]
     if len(matches) == 1:
@@ -265,6 +268,36 @@ async def resolve_device(peer_ip, bundle_id, pid, udids):
                      % (pid, bundle_id))
 
 
+def txm_by_table(model, os_version):
+    """StikDebug's table (ProcessInfo+TXM.swift), as ShadowMask and its lldb script have it:
+    whether the device needs its pages blessed. A model number reads as StikDebug reads it,
+    "14,2" as 14.2 and "14,10" as 14.1."""
+    major_os = int(os_version.split(".")[0])
+    if major_os >= 27:
+        return model not in ("iPad8,11", "iPad8,12")
+    if major_os < 26:
+        return False
+    match = re.match(r"(iPhone|iPad|AppleTV)(\d+),(\d+)$", model)
+    if not match:
+        return True
+    kind, major, minor = match[1], int(match[2]), int(match[3])
+    # StikDebug has no Apple TV; the Apple TV with the A15, its first TXM, is AppleTV14,1.
+    if kind == "AppleTV":
+        return major >= 14
+    return major + minor / 10 ** len(str(minor)) >= (14.5 if kind == "iPad" else 14.2)
+
+
+def needs_blessing(model, os_version):
+    """RA_BLESS_TXM=1 or 0 says; else the table, and an unknown device is blessed."""
+    forced = os.environ.get("RA_BLESS_TXM")
+    if forced in ("0", "1"):
+        return forced == "1"
+    try:
+        return txm_by_table(model or "", os_version or "")
+    except ValueError:
+        return True
+
+
 async def open_debug_channel(udid):
     """Open a debugserver channel to a device.
 
@@ -282,10 +315,15 @@ async def open_debug_channel(udid):
     # second read waits for a plist that never comes.
     conn = await asyncio.wait_for(
         rsd.start_lockdown_developer_service(DEBUGPROXY), timeout=60)
-    await conn.start()
+    # pymobiledevice3 10 hands the connection over unopened, with its socket; 11 opens
+    # it and keeps the socket behind its asyncio streams.
+    if hasattr(conn, "start"):
+        await conn.start()
+    raw = getattr(conn, "socket", None) or conn.writer.get_extra_info("socket")
     # asyncio owns that socket and refuses to let it block, so take our own
     # descriptor for the gdb-remote client to drive synchronously.
-    return socket.socket(fileno=os.dup(conn.socket.fileno()))
+    return (socket.socket(fileno=os.dup(raw.fileno())),
+            getattr(rsd, "product_type", ""), getattr(rsd, "product_version", ""))
 
 
 def _offered_services(rsd):
@@ -345,7 +383,10 @@ class BlessHandler(socketserver.StreamRequestHandler):
             udid = asyncio.run(resolve_device(peer, bundle_id, pid,
                                              self.server.udids))
             log("[serve] %s: device %s, opening debugserver" % (peer, udid))
-            sock = asyncio.run(open_debug_channel(udid))
+            sock, model, version = asyncio.run(open_debug_channel(udid))
+            stay = needs_blessing(model, version)
+            log("[serve] %s: %s on %s: %s" % (peer, model, version,
+                "blesses" if stay else "needs no blessing"))
         except Exception as e:
             log("[serve] %s: %s" % (peer, why(e)))
             self.reply(error=why(e))
@@ -359,7 +400,7 @@ class BlessHandler(socketserver.StreamRequestHandler):
             # It stays buffered while the target is stopped by the attach.
             run_session(sock=sock, pid=pid,
                         on_attached=lambda: self.reply(ok=True),
-                        verbose=self.server.verbose)
+                        verbose=self.server.verbose, stay=stay)
             log("[serve] %s: done, JIT should be live" % peer)
         except (GdbError, OSError) as e:
             log("[serve] %s: bless failed: %s" % (peer, e))
@@ -411,16 +452,33 @@ def local_addresses():
 
 
 def advertise(port):
-    from zeroconf import ServiceInfo, Zeroconf
+    """Announce the service; returns a function that withdraws it, and the addresses.
+
+    On macOS the system's mDNSResponder announces it. It owns UDP 5353 there, and a
+    unicast query -- what an iPhone sends to refresh a record it has cached -- reaches
+    only one of the programs sharing the port, never python-zeroconf: a device then
+    resolves the service only while its cache still holds the first announcement.
+    """
     host = socket.gethostname().split(".")[0]
     addrs = local_addresses()
+    versions = "versions=" + ",".join(map(str, SUPPORTED))
+    if sys.platform == "darwin" and shutil.which("dns-sd"):
+        proc = subprocess.Popen(
+            ["dns-sd", "-R", host, SERVICE_TYPE[:-len(".local.")], "local", str(port),
+             versions], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return proc.terminate, addrs
+    from zeroconf import ServiceInfo, Zeroconf
     zc = Zeroconf()
     info = ServiceInfo(SERVICE_TYPE, "%s.%s" % (host, SERVICE_TYPE),
                        port=port, parsed_addresses=addrs,
                        properties={"versions": ",".join(map(str, SUPPORTED))},
                        server="%s.local." % host)
     zc.register_service(info, allow_name_change=True)
-    return zc, info, addrs
+
+    def withdraw():
+        zc.unregister_service(info)
+        zc.close()
+    return withdraw, addrs
 
 
 def why(e):
@@ -491,7 +549,7 @@ def main():
     server.udids = args.udid
     server.verbose = args.verbose
 
-    zc, info, addrs = advertise(args.port)
+    withdraw, addrs = advertise(args.port)
     log("[serve] advertising %s on port %d at %s"
         % (SERVICE_TYPE, args.port, ", ".join(addrs) or "no usable address!"))
 
@@ -502,8 +560,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        zc.unregister_service(info)
-        zc.close()
+        withdraw()
         server.shutdown()
     return 0
 

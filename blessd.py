@@ -37,8 +37,12 @@ CMD_NEW_BREAKPOINTS = 2          # app pushes JS to StikDebug; not ours
 # faults constantly by design -- flycast rewrites fastmem accesses from its
 # SIGSEGV handler -- and a debugger round trip per fault would make those
 # cores unusable. EXC_BREAKPOINT is deliberately absent: that is our brk.
-# debugserver only accepts this before attaching.
-IGNORED_EXCEPTIONS = "EXC_BAD_ACCESS|EXC_SOFTWARE"
+# EXC_SOFTWARE is absent too: the attach's own SIGSTOP comes as one, and an
+# iPhone's debugserver that ignores it cannot pause the app ("attached to
+# process, but could not pause execution"). Signals stop us instead, and the
+# loop hands each back to the app. debugserver only accepts this before
+# attaching.
+IGNORED_EXCEPTIONS = "EXC_BAD_ACCESS"
 
 PAGE_SIZE = 0x4000
 FILL_BYTE = 0x69                 # the byte StikDebug writes
@@ -240,7 +244,9 @@ def bless_region(client, addr, size):
     return pages
 
 
-CONTINUE, DETACHED, HALT = "continue", "detached", "halt"
+# PASS: a stop that is not our brk, whose signal goes back to the app.
+CONTINUE, DETACHED, HALT, PASS = "continue", "detached", "halt", "pass"
+SIGSTOP = 0x11
 
 
 def service_stop(client, reply):
@@ -260,18 +266,18 @@ def service_stop(client, reply):
     pc = client.read_register(REG_PC)
     if pc is None:
         log("[warn] stop with no pc, continuing: %s" % reply[:80])
-        return CONTINUE
+        return PASS
 
     try:
         instr = int.from_bytes(client.read_memory(pc, 4), "little")
     except GdbError as e:
         log("[warn] %s" % e)
-        return CONTINUE
+        return PASS
 
     if instr != BRK_F00D:
-        log("[warn] stop at 0x%x is not our brk (0x%08x); leaving it alone"
+        log("[bless] stop at 0x%x is not our brk (0x%08x); passing its signal on"
             % (pc, instr))
-        return CONTINUE
+        return PASS
 
     cmd = client.read_register(REG_X16)
 
@@ -302,8 +308,9 @@ def service_stop(client, reply):
 
 
 def run_session(host=None, port=None, pid=None, already_attached=False,
-                verbose=False, on_attached=None, sock=None):
-    """Attach, service brks until the app detaches us, then return.
+                verbose=False, on_attached=None, sock=None, stay=True):
+    """Attach, service brks until the app detaches us, then return. With stay False, go as
+    soon as the app knows a debugger came, as StikDebug does where nothing needs blessing.
 
     on_attached fires once the target is attached but still stopped, which
     is the only safe moment to tell the app a debugger is really present:
@@ -339,6 +346,10 @@ def run_session(host=None, port=None, pid=None, already_attached=False,
 
     if on_attached:
         on_attached()
+    if not stay:
+        log("[bless] nothing to bless on this device: detaching")
+        client.send("D")
+        return
 
     # The attach itself stopped the target wherever it happened to be, and
     # that is never a brk: the app only issues one after our ack. Resume
@@ -349,6 +360,7 @@ def run_session(host=None, port=None, pid=None, already_attached=False,
         if reply.startswith(("W", "X")):
             log("[bless] target exited (%s)" % reply[:20])
             return 0
+        signal, tid = 0, None
         if reply.startswith("T"):
             outcome = service_stop(client, reply)
             if outcome is DETACHED:
@@ -356,7 +368,15 @@ def run_session(host=None, port=None, pid=None, already_attached=False,
             if outcome is HALT:
                 log("[bless] leaving the app stopped at the brk for inspection")
                 return 1
-        reply = client.send("c")
+            if outcome is PASS:
+                signal, tid = int(reply[1:3], 16), parse_stop_reply(reply)
+        # The app's own signal is its to handle, as with no debugger: continuing without it
+        # would run the faulting instruction again, and again. It goes to the thread that
+        # stopped; a bare C gives it to whichever thread debugserver holds current.
+        if signal and signal != SIGSTOP and tid:
+            reply = client.send("vCont;C%02x:%s;c" % (signal, tid))
+        else:
+            reply = client.send("c")
 
 
 def main():
